@@ -2,8 +2,10 @@ package com.habitrpg.android.habitica.ui.viewmodels
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.net.Uri
 import androidx.compose.runtime.mutableStateOf
 import androidx.core.content.edit
+import androidx.core.net.toUri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.habitrpg.android.habitica.BuildConfig
@@ -12,6 +14,7 @@ import com.habitrpg.android.habitica.data.UserRepository
 import com.habitrpg.android.habitica.extensions.AuthenticationErrors
 import com.habitrpg.android.habitica.helpers.AnalyticsManager
 import com.habitrpg.android.habitica.helpers.AppConfigManager
+import com.habitrpg.android.habitica.helpers.OidcClient
 import com.habitrpg.android.habitica.models.user.User
 import com.habitrpg.android.habitica.modules.AuthenticationHandler
 import com.habitrpg.android.habitica.widget.glance.work.WidgetRefreshWorker
@@ -21,6 +24,7 @@ import com.habitrpg.common.habitica.helpers.KeyHelper
 import com.habitrpg.common.habitica.models.auth.UserAuthResponse
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -49,6 +53,7 @@ class AuthenticationViewModel
         val username = mutableStateOf("")
         val user = mutableStateOf<User?>(null)
         val isRegistering = mutableStateOf(false)
+        val oidcName = mutableStateOf<String?>(null)
 
         private val _showAuthProgress = MutableStateFlow(false)
         private val _authenticationError: MutableSharedFlow<AuthenticationErrors?> = MutableSharedFlow()
@@ -119,6 +124,63 @@ class AuthenticationViewModel
         fun invalidateUsernameState() {
             _isUsernameValid.value = null
             _usernameIssues.value = null
+        }
+
+        // The login is only offered when the server announces a provider
+        suspend fun checkOidc() {
+            oidcName.value =
+                try {
+                    OidcClient.providerName(hostConfig.address)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    null
+                }
+        }
+
+        // Starts the login in the browser, the server answers through habitica://oidc (see OidcClient)
+        fun oidcLoginUrl(): Uri {
+            val server = hostConfig.address
+            val verifier = OidcClient.randomToken()
+            val state = OidcClient.randomToken()
+            sharedPrefs.edit {
+                putString("oidc_verifier", verifier)
+                putString("oidc_state", state)
+                putString("oidc_server", server)
+            }
+            return "${server.trimEnd('/')}/api/v4/user/auth/oidc"
+                .toUri()
+                .buildUpon()
+                .appendQueryParameter("platform", "android")
+                .appendQueryParameter("code_challenge", OidcClient.codeChallenge(verifier))
+                .appendQueryParameter("state", state)
+                .build()
+        }
+
+        suspend fun loginWithOidc(uri: Uri) {
+            val verifier = sharedPrefs.getString("oidc_verifier", null)
+            val state = sharedPrefs.getString("oidc_state", null)
+            val server = sharedPrefs.getString("oidc_server", null)
+            sharedPrefs.edit {
+                remove("oidc_verifier")
+                remove("oidc_state")
+                remove("oidc_server")
+            }
+            val code = uri.getQueryParameter("code")
+            // The server must not have been switched while the login was running in the browser
+            if (verifier == null || code == null || state == null || uri.getQueryParameter("state") != state ||
+                server != hostConfig.address
+            ) {
+                return authenticationError()
+            }
+            _showAuthProgress.value = true
+            isRegistering.value = false
+            try {
+                handleAuthResponse(OidcClient.redeemCode(server, code, verifier))
+            } catch (e: Exception) {
+                authenticationError()
+                analytics.logException(e)
+            }
         }
 
         suspend fun login() {

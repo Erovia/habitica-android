@@ -157,22 +157,31 @@ fun LoginScreen(
         val serverSettingsRevealed by authenticationViewModel.serverSettingsRevealed.collectAsStateWithLifecycle()
         val hasCustomServer = customServerUrl?.isNotBlank() == true
         // A server on the local network can only be reached with the local network permission
+        val oidcName by authenticationViewModel.oidcName
         var localNetworkDenied by remember { mutableStateOf(false) }
         val localNetworkPermission =
             rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
                 localNetworkDenied = !granted
+                if (granted) {
+                    coroutineScope.launchCatching { authenticationViewModel.checkOidc() }
+                } else {
+                    authenticationViewModel.oidcName.value = null
+                }
             }
+        // The single sign-on check can only succeed once the server can be reached
         LaunchedEffect(customServerUrl) {
             if (LocalNetworkAccess.isNeeded(context, authenticationViewModel.hostConfig.address)) {
                 localNetworkPermission.launch(LocalNetworkAccess.PERMISSION)
             } else {
                 localNetworkDenied = false
+                authenticationViewModel.checkOidc()
             }
         }
         // Back from the app settings, where the permission may have been granted
         LifecycleResumeEffect(Unit) {
-            if (LocalNetworkAccess.isGranted(context)) {
+            if (localNetworkDenied && LocalNetworkAccess.isGranted(context)) {
                 localNetworkDenied = false
+                coroutineScope.launchCatching { authenticationViewModel.checkOidc() }
             }
             onPauseOrDispose {}
         }
@@ -338,6 +347,10 @@ fun LoginScreen(
                             }
                         },
                         showLoading = showLoading,
+                        oidcName = oidcName,
+                        onOidcLoginClicked = {
+                            context.startActivity(Intent(Intent.ACTION_VIEW, authenticationViewModel.oidcLoginUrl()))
+                        },
                         onForgotPasswordClicked = onForgotPasswordClicked,
                     )
                 }
