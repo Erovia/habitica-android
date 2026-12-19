@@ -1,0 +1,56 @@
+name: Release
+
+on:
+  push:
+    tags: [ 'v*' ]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v7
+    - name: set up JDK 21
+      uses: actions/setup-java@v5
+      with:
+        java-version: '21'
+        distribution: 'adopt'
+        cache: gradle
+    - name: Prepare
+      run: ./.github/prepare-workflow
+    - name: Set up signing
+      env:
+        RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+        RELEASE_KEYSTORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
+        RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+        RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+      run: |
+        if [ -z "$RELEASE_KEYSTORE_BASE64" ] || [ -z "$RELEASE_KEYSTORE_PASSWORD" ] || [ -z "$RELEASE_KEY_ALIAS" ] || [ -z "$RELEASE_KEY_PASSWORD" ]; then
+          echo "::error::Release signing secrets are not configured (RELEASE_KEYSTORE_BASE64, RELEASE_KEYSTORE_PASSWORD, RELEASE_KEY_ALIAS, RELEASE_KEY_PASSWORD)"
+          exit 1
+        fi
+        echo "$RELEASE_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
+        {
+          echo "STORE_FILE=$RUNNER_TEMP/release.jks"
+          echo "STORE_PASSWORD=$RELEASE_KEYSTORE_PASSWORD"
+          echo "KEY_ALIAS=$RELEASE_KEY_ALIAS"
+          echo "KEY_PASSWORD=$RELEASE_KEY_PASSWORD"
+        } > signingrelease.properties
+    - name: Set up Gradle
+      uses: gradle/actions/setup-gradle@v3
+    - name: Build release APKs
+      run: ./gradlew Habitica:assembleProdRelease wearos:assembleProdRelease -PdisablePreDex "-Dorg.gradle.jvmargs=-Xmx3g"
+    - name: Collect APKs
+      run: |
+        VERSION="${GITHUB_REF_NAME#v}"
+        mkdir dist
+        cp Habitica/build/outputs/apk/prod/release/Habitica-prod-release.apk "dist/Habitica-$VERSION.apk"
+        cp wearos/build/outputs/apk/prod/release/wearos-prod-release.apk "dist/Habitica-WearOS-$VERSION.apk"
+        cd dist && sha256sum *.apk > SHA256SUMS
+    - name: Create GitHub release
+      uses: softprops/action-gh-release@v2
+      with:
+        files: dist/*
+        generate_release_notes: true
